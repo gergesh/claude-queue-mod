@@ -149,6 +149,12 @@ export const register: Register = on => {
     if (!isWaitingRequest) return next(e)
 
     const count = await enqueue($, e.text)
+    // The engine puts a dropped prompt back in the box once this hook answers;
+    // the queue holds it now, so the box is cleared on the clock's next tick,
+    // unless the person has already started typing something else.
+    $.clock.after(0, async () => {
+      if ((await $.prompt.read()).text.trim() === e.text.trim()) await $.prompt.fill({ text: '' })
+    })
     return { drop: `Queued (${count} waiting).` }
   })
 

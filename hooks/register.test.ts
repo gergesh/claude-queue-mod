@@ -71,6 +71,29 @@ test('a waiting prompt typed mid-turn is held, then sent after the turn', async 
   expect(entered).toEqual(['later'])
 })
 
+test('a held prompt leaves the box empty, but not a draft typed since', async ($, on) => {
+  // Stands in for the box the engine refills with a dropped prompt's text.
+  const clock = mock.clock(on)
+  engine(on)
+  let box = ''
+  on('prompt.read', () => ({ value: { text: box, cursor: box.length } }))
+  on('prompt.fill', (_$, e) => {
+    box = e.text
+    return { isFilled: true }
+  })
+
+  box = 'later'
+  await $.prompt.submit({ text: 'later', turnId: 't1', wait: true, origin: composer })
+  await clock.advance(0)
+  expect(box).toBe('')
+
+  box = 'again'
+  await $.prompt.submit({ text: 'again', turnId: 't1', wait: true, origin: composer })
+  box = 'something else'
+  await clock.advance(0)
+  expect(box).toBe('something else')
+})
+
 test('a plain Enter mid-turn passes straight through', async ($, on) => {
   const entered = engine(on)
   await $.prompt.submit({ text: 'now', turnId: 't1', wait: false, origin: composer })
