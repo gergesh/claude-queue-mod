@@ -14,6 +14,8 @@ declare module 'claude-code' {
       runningTurnId: string | null
       /** True from releasing a queued prompt until its turn starts, so only one goes at a time. */
       isReleasing: boolean
+      /** Set once the command the queue ran enters a prompt for the model, which starts a turn. */
+      commandEntered: boolean
     }
   }
 }

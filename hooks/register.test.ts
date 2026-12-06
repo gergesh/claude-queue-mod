@@ -6,7 +6,7 @@ const presentation = { isFullscreen: false, columns: 120 }
 const band = {
   plugin: 'wait-queue',
   component: 'AbovePrompt',
-  props: { hasSurvey: false, isWorking: true, maxRows: 20, bodyColumns: 100, scroll: { offset: 0, bodyRows: 20 }, view: {} },
+  props: { hasSurvey: false, isCollapsed: false, isWorking: true, maxRows: 20, bodyColumns: 100, scroll: { offset: 0, bodyRows: 20 }, view: {} },
 } as const
 const SURFACES = ['terminal', 'desktop'] as const
 type Band = Mounted<(typeof SURFACES)[number], 'AbovePrompt'>
@@ -44,6 +44,22 @@ const toasts = (on: On) => {
     return { value: undefined }
   })
   return shown
+}
+
+// Stands in for the engine's commands. `skill` asks the model: its prompt enters before the run
+// resolves, as the engine's does. `panel` shows something and starts no turn. Any other name has
+// nothing beneath it, so the run rejects, as the engine's does for an unknown name.
+const commandEngine = ($: Engine, on: On) => {
+  const ran: string[] = []
+  on('command.run', async (_$, e, next) => {
+    if (e.command !== 'skill' && e.command !== 'panel') return next(e)
+    ran.push(`${e.command} ${e.args}`.trim())
+    if (e.command === 'skill') {
+      await $.prompt.submit({ text: `/skill ${e.args}`, origin: e.origin, command: { name: 'skill', args: e.args } } as never)
+    }
+    return {}
+  })
+  return ran
 }
 
 const runQ = ($: Engine, args: string) => $.command.run({ command: 'q', args, origin: composer, presentation })
@@ -148,12 +164,66 @@ test('a queued prompt the engine refuses goes back to the front, with a toast', 
   expect(entered).toEqual(['a', 'a'])
 })
 
+test('a queued slash command runs as a command after the turn; the next prompt waits for its turn', async ($, on) => {
+  const clock = mock.clock(on)
+  const entered = engine(on)
+  const ran = commandEngine($, on)
+  await queueDuringTurn($, '/skill x', 'b')
+  await $.turn.complete(turnEnd('t1'))
+  await clock.advance(0)
+  expect(ran).toEqual(['skill x'])
+  expect(entered).toEqual(['/skill x'])
+
+  await $.turn.start({ text: '', turnId: 't2' })
+  await $.turn.complete(turnEnd('t2'))
+  await clock.advance(0)
+  expect(entered).toEqual(['/skill x', 'b'])
+})
+
+test('a queued command that starts no turn lets the next prompt go', async ($, on) => {
+  const clock = mock.clock(on)
+  const entered = engine(on)
+  const ran = commandEngine($, on)
+  await queueDuringTurn($, '/panel', 'b')
+  await $.turn.complete(turnEnd('t1'))
+  await clock.advance(0)
+  expect(ran).toEqual(['panel'])
+  expect(entered).toEqual(['b'])
+})
+
+test('a queued command the engine refuses goes back to the front, with its reason', async ($, on) => {
+  const clock = mock.clock(on)
+  const entered = engine(on)
+  const shown = toasts(on)
+  commandEngine($, on)
+  await queueDuringTurn($, '/nope', 'b')
+  await $.turn.complete(turnEnd('t1'))
+  await clock.advance(0)
+  expect(shown.at(-1)).toMatch(/^Could not send \(.+\); it is back at the front of the queue\.$/)
+  expect(entered).toEqual([])
+  const ui = await $.ui.mount({ ...band, surface: 'terminal' })
+  expect(await rows(ui)).toEqual(['1. /nope', '2. b'])
+})
+
 test('/q while idle sends the prompt right away', async ($, on) => {
   const clock = mock.clock(on)
   const entered = engine(on)
   const shown = toasts(on)
   expect(await runQ($, 'now please')).toEqual({})
   expect(shown).toEqual(['Sending now.'])
+  await clock.advance(0)
+  expect(entered).toEqual(['now please'])
+})
+
+test("a subagent's turn inside the main turn leaves the session idle once the main turn ends", async ($, on) => {
+  const clock = mock.clock(on)
+  const entered = engine(on)
+  await $.turn.start({ text: 'work', turnId: 't1' })
+  await $.turn.start({ text: 'sub work', turnId: 's1', agentId: 'a1' })
+  await $.turn.complete({ ...turnEnd('s1'), agentId: 'a1' })
+  await $.turn.complete(turnEnd('t1'))
+
+  await runQ($, 'now please')
   await clock.advance(0)
   expect(entered).toEqual(['now please'])
 })
@@ -215,7 +285,7 @@ for (const surface of SURFACES) {
 
   test(`${surface}: focus starts on the newest row and k / j / x act on the focused one`, async ($, on) => {
     const entered = engine(on)
-    on('ui.focus', () => ({}))
+    on('ui.focus', { plugin: '*' }, () => ({}))
     await queueDuringTurn($, 'first', 'second', 'third')
     const ui = await $.ui.mount({ ...band, surface })
     expect(await ui.find({ text: /3 waiting/ })).toBeDefined()
@@ -266,12 +336,10 @@ for (const surface of SURFACES) {
     expect(entered).toEqual(['final words'])
   })
 
-  // This build's test kit does not hand a plugin's $.session.append to a test's
-  // hooks, so it is refused here: that checks the refused path. A steer that
-  // goes through, and its nudge, are checked in a live session.
   test(`${surface}: a steer the session refuses goes back in the queue, with a toast`, async ($, on) => {
     const entered = engine(on)
     const shown = toasts(on)
+    on('session.append', () => ({ deny: 'refused here' }))
     await queueDuringTurn($, 'keep', 'use tabs')
     const ui = await $.ui.mount({ ...band, surface })
 
@@ -279,6 +347,19 @@ for (const surface of SURFACES) {
     expect(shown.at(-1)).toContain('Not steered')
     expect(await rows(ui)).toEqual(['1. use tabs', '2. keep'])
     expect(entered).toEqual([])
+  })
+
+  test(`${surface}: Enter on a queued command mid-turn keeps it for after the turn, at the front`, async ($, on) => {
+    engine(on)
+    const shown = toasts(on)
+    const ran = commandEngine($, on)
+    await queueDuringTurn($, 'keep', '/skill x')
+    const ui = await $.ui.mount({ ...band, surface })
+
+    await ui.press({ key: (await rowFor(ui, '/skill x'))!.key! })
+    expect(shown.at(-1)).toBe('A command cannot steer; it is back at the front of the queue.')
+    expect(await rows(ui)).toEqual(['1. /skill x', '2. keep'])
+    expect(ran).toEqual([])
   })
 
   test(`${surface}: Enter on a row while idle sends it now`, async ($, on) => {
