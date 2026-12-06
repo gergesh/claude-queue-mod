@@ -160,6 +160,8 @@ export const register: Register = on => {
 
   on('turn.start', async ($, e, next) => {
     const result = await next(e)
+    // A subagent's turn is not the main loop's: it neither runs nor releases the queue.
+    if (e.agentId !== undefined) return result
     await update($, runningTurnId, () => result.turnId)
     await update($, isReleasing, () => false)
     return result
@@ -167,7 +169,11 @@ export const register: Register = on => {
 
   on('turn.step', async function* ($, e, next) {
     // The step after a steer carries it to the model.
-    if (e.turnId === (await read($, runningTurnId)) && (await read($, steered)).some(one => one.status === 'pending')) {
+    if (
+      e.agentId === undefined &&
+      e.turnId === (await read($, runningTurnId)) &&
+      (await read($, steered)).some(one => one.status === 'pending')
+    ) {
       await update($, steered, list => list.map(one => ({ ...one, status: 'read' as const })))
     }
     return yield* next(e)

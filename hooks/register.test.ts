@@ -158,6 +158,19 @@ test('/q while idle sends the prompt right away', async ($, on) => {
   expect(entered).toEqual(['now please'])
 })
 
+test("a subagent's turn inside the main turn leaves the session idle once the main turn ends", async ($, on) => {
+  const clock = mock.clock(on)
+  const entered = engine(on)
+  await $.turn.start({ text: 'work', turnId: 't1' })
+  await $.turn.start({ text: 'sub work', turnId: 's1', agentId: 'a1' })
+  await $.turn.complete({ ...turnEnd('s1'), agentId: 'a1' })
+  await $.turn.complete(turnEnd('t1'))
+
+  await runQ($, 'now please')
+  await clock.advance(0)
+  expect(entered).toEqual(['now please'])
+})
+
 test('/q with no prompt explains its usage in a toast and queues nothing', async ($, on) => {
   const shown = toasts(on)
   expect(await runQ($, '  ')).toEqual({})
