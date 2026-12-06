@@ -15,6 +15,7 @@ const isPaused = atom({ plugin: 'wait-queue', key: 'isPaused' } as const, false)
 const steered = atom({ plugin: 'wait-queue', key: 'steered' } as const, [])
 const runningTurnId = atom({ plugin: 'wait-queue', key: 'runningTurnId' } as const, null)
 const isReleasing = atom({ plugin: 'wait-queue', key: 'isReleasing' } as const, false)
+const commandEntered = atom({ plugin: 'wait-queue', key: 'commandEntered' } as const, false)
 
 const ROW = 'row-'
 const EDIT = 'edit-'
@@ -66,8 +67,41 @@ async function restore($: EngineInterface, item: QueueItem, reason: string) {
   $.ui.toast(`${reason}; it is back at the front of the queue.`)
 }
 
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+// `/name args` as a command. The engine refuses a plugin's prompt that begins with `/`, so a queued
+// command goes out through `$.command.run` instead.
+function commandOf(text: string): { command: string; args: string } | undefined {
+  const match = /^\/(\S+)(?:\s+([\s\S]*))?$/.exec(text.trim())
+  const command = match?.[1]
+  return command === undefined ? undefined : { command, args: match?.[2] ?? '' }
+}
+
+async function runCommand($: EngineInterface, item: QueueItem, command: { command: string; args: string }) {
+  await update($, commandEntered, () => false)
+  try {
+    await $.command.run(command)
+  } catch (error) {
+    await restore($, item, `Could not send (${errorText(error)})`)
+    return
+  }
+  // A command that asks the model has entered its prompt by now, and its turn's start lets the next
+  // prompt go. One that shows a panel or a line starts no turn, so the next goes from here.
+  if (await read($, commandEntered)) return
+  await update($, isReleasing, () => false)
+  if ((await read($, runningTurnId)) === null) await sendNext($)
+}
+
 // Sends a prompt as the person's own; one the engine refuses goes back in the queue.
 function submit($: EngineInterface, item: QueueItem) {
+  const command = commandOf(item.text)
+  if (command !== undefined) {
+    // `$.command.run` rejects inside a hook the turn waits on, and turn.complete sends from one.
+    $.clock.after(0, () => void runCommand($, item, command))
+    return
+  }
   void $.prompt
     .submit({ text: item.text, asUser: true })
     .then(result => (result.drop === undefined ? undefined : restore($, item, `Not sent (${result.drop})`)))
@@ -96,10 +130,12 @@ async function steer($: EngineInterface, id: string) {
     submit($, item)
     return
   }
+  // A command cannot enter a running turn: it goes first once the turn ends.
+  if (commandOf(item.text) !== undefined) return restore($, item, 'A command cannot steer')
 
   const appended = await $.session
     .append({ message: { type: 'user', content: [{ type: 'text', text: `${STEER_FRAME}\n\n${item.text}` }] } })
-    .catch((error: unknown) => ({ deny: error instanceof Error ? error.message : String(error) }))
+    .catch((error: unknown) => ({ deny: errorText(error) }))
   if (appended.deny !== undefined) {
     await restore($, item, `Not steered (${appended.deny})`)
     return
@@ -144,6 +180,9 @@ export const register: Register = on => {
   })
 
   on('prompt.submit', async ($, e, next) => {
+    if (e.command !== undefined && e.origin.kind === 'plugin' && e.origin.name === $.plugin.name) {
+      await update($, commandEntered, () => true)
+    }
     const isWaitingRequest =
       e.wait && e.turnId !== undefined && e.origin.kind === 'composer' && e.attachments === undefined
     if (!isWaitingRequest) return next(e)
