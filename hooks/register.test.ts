@@ -6,7 +6,7 @@ const presentation = { isFullscreen: false, columns: 120 }
 const band = {
   plugin: 'wait-queue',
   component: 'AbovePrompt',
-  props: { hasSurvey: false, isWorking: true, maxRows: 20, bodyColumns: 100, scroll: { offset: 0, bodyRows: 20 }, view: {} },
+  props: { hasSurvey: false, isCollapsed: false, isWorking: true, maxRows: 20, bodyColumns: 100, scroll: { offset: 0, bodyRows: 20 }, view: {} },
 } as const
 const SURFACES = ['terminal', 'desktop'] as const
 type Band = Mounted<(typeof SURFACES)[number], 'AbovePrompt'>
@@ -215,7 +215,7 @@ for (const surface of SURFACES) {
 
   test(`${surface}: focus starts on the newest row and k / j / x act on the focused one`, async ($, on) => {
     const entered = engine(on)
-    on('ui.focus', () => ({}))
+    on('ui.focus', { plugin: '*' }, () => ({}))
     await queueDuringTurn($, 'first', 'second', 'third')
     const ui = await $.ui.mount({ ...band, surface })
     expect(await ui.find({ text: /3 waiting/ })).toBeDefined()
@@ -266,12 +266,10 @@ for (const surface of SURFACES) {
     expect(entered).toEqual(['final words'])
   })
 
-  // This build's test kit does not hand a plugin's $.session.append to a test's
-  // hooks, so it is refused here: that checks the refused path. A steer that
-  // goes through, and its nudge, are checked in a live session.
   test(`${surface}: a steer the session refuses goes back in the queue, with a toast`, async ($, on) => {
     const entered = engine(on)
     const shown = toasts(on)
+    on('session.append', () => ({ deny: 'refused here' }))
     await queueDuringTurn($, 'keep', 'use tabs')
     const ui = await $.ui.mount({ ...band, surface })
 
